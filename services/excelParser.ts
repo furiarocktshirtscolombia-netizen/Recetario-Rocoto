@@ -5,46 +5,44 @@ import { Family, Recipe, Ingredient } from "../types";
 /**
  * Normaliza texto eliminando tildes, espacios extra y convirtiendo a minúsculas.
  */
-function normHeader(v: any): string {
+function normText(v: any): string {
   return String(v ?? "")
-    .trim()
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "") // quita tildes
-    .replace(/\s+/g, " ");
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normHeader(v: any): string {
+  return normText(v).toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, ""); // quita tildes
 }
 
 /**
  * Convierte valores a números manejando formatos regionales (punto/coma como miles o decimal).
  */
 function toNumber(v: any): number {
-  if (v === null || v === undefined || v === "") return 0;
   if (typeof v === "number") return v;
-
-  const s = String(v).trim();
+  const s = normText(v);
   if (!s) return 0;
 
-  // 1) Si tiene coma y punto: 1.234,56 -> 1234.56
+  // 1) si tiene coma y punto, asumimos formato latam: 1.234,56
   if (s.includes(",") && s.includes(".")) {
-    const cleaned = s.replace(/\./g, "").replace(",", ".");
-    const n = parseFloat(cleaned);
+    const latam = s.replace(/\./g, "").replace(",", ".");
+    const n = parseFloat(latam);
     return Number.isFinite(n) ? n : 0;
   }
 
-  // 2) Si solo tiene coma: 21,053
+  // 2) si solo tiene coma: 21,053
   if (s.includes(",")) {
     const parts = s.split(",");
-    // Si hay 3 dígitos después de la coma, suele ser miles
-    if (parts[1]?.length === 3 && parts.length === 2) {
+    if (parts[1]?.length === 3) {
       const n = parseFloat(s.replace(/,/g, ""));
       return Number.isFinite(n) ? n : 0;
     }
-    // De lo contrario, decimal
     const n = parseFloat(s.replace(",", "."));
     return Number.isFinite(n) ? n : 0;
   }
 
-  // 3) Solo punto: puede ser miles "21.053" o decimal "1.23"
+  // 3) solo punto: puede ser miles "21.053"
   if (s.includes(".")) {
     const parts = s.split(".");
     if (parts[1]?.length === 3 && parts.length === 2) {
@@ -57,29 +55,27 @@ function toNumber(v: any): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function getCellValue(matrix: any[][], r: number, c: number): string {
+function getCellValue(matrix: any[][], r: number, c: number): any {
   if (!matrix[r] || matrix[r][c] === undefined) return "";
-  return String(matrix[r][c]).trim();
+  return matrix[r][c];
 }
 
 export function parseFamilySheet(sheetName: string, sheet: XLSX.WorkSheet): Family {
-  // Convertimos la hoja a una matriz (arreglo de arreglos)
   const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", blankrows: true }) as any[][];
   const recipes: Recipe[] = [];
-
   const rowCount = matrix.length;
+
   if (rowCount === 0) return { name: sheetName, recipes: [] };
 
-  // Buscamos bloques de recetas en la hoja
   for (let r = 0; r < rowCount; r++) {
     const row = matrix[r] || [];
     let headerRowIdx = -1;
     let ingredienteCol = -1;
 
-    // Buscamos una celda que sea el encabezado de "Ingrediente"
+    // Detectar fila de encabezado buscando palabras clave
     for (let c = 0; c < row.length; c++) {
       const h = normHeader(row[c]);
-      if (["ingrediente", "insumo", "articulo", "insumos"].includes(h)) {
+      if (["ingrediente", "insumo", "articulo", "insumos", "insumo / articulo"].includes(h)) {
         headerRowIdx = r;
         ingredienteCol = c;
         break;
@@ -87,65 +83,89 @@ export function parseFamilySheet(sheetName: string, sheet: XLSX.WorkSheet): Fami
     }
 
     if (headerRowIdx !== -1) {
-      // Hemos encontrado un encabezado de tabla. Mapeamos las columnas dinámicamente.
-      let unidadCol = -1;
-      let cantidadCol = -1;
-      let costoCol = -1;
+      let unidadCol: number | null = null;
+      let cantidadCol: number | null = null;
+      let costoCol: number | null = null;
 
       const headerRow = matrix[headerRowIdx];
       for (let c = 0; c < headerRow.length; c++) {
         const hh = normHeader(headerRow[c]);
-        if (["und", "unidad", "u. medida", "u medida", "u.medida", "u. m."].includes(hh)) unidadCol = c;
-        if (["unidades netas", "cantidad", "cant.", "cant", "unidades"].includes(hh)) cantidadCol = c;
-        if (["total costo", "costo", "subtotal", "total", "costo linea"].includes(hh)) costoCol = c;
+        
+        // Detección de Unidad
+        if (["und", "unidad", "u. medida", "u medida", "u.medida", "u. m."].includes(hh)) {
+          unidadCol = c;
+        }
+        
+        // Detección de Cantidad (Prioridad: Unidades Netas / Cant. Neta)
+        if (["unidades netas", "unidadesnetas", "cant. neta", "cant neta", "cantidad neta", "cantidad", "cant.", "cant", "unidades"].includes(hh)) {
+          // Si ya tenemos un match de "unidades netas", no lo sobreescribimos con "cantidad" simple
+          if (cantidadCol === null || hh.includes("neta")) {
+            cantidadCol = c;
+          }
+        }
+        
+        // Detección de Costo
+        if (["total costo", "costo", "subtotal", "total", "costo linea", "costo_linea"].includes(hh)) {
+          costoCol = c;
+        }
       }
 
-      // Si no tenemos cantidad o unidad, puede no ser una tabla de recetas válida
-      if (cantidadCol === -1 || unidadCol === -1) continue;
+      // ✅ REGLA: Fallback si no detectó el header de cantidad (Asumir columna D / Índice 3)
+      if (cantidadCol === null) {
+        cantidadCol = 3; 
+      }
+      
+      // ✅ REGLA: Fallback si no detectó el header de unidad (Asumir columna C / Índice 2)
+      if (unidadCol === null) {
+        unidadCol = 2;
+      }
 
-      // El nombre de la receta suele estar una fila arriba de "Ingrediente"
+      // Título: Generalmente una fila arriba de "Ingrediente"
       const titleRow = headerRowIdx - 1;
-      let nombre = getCellValue(matrix, titleRow, ingredienteCol);
-      if (!nombre) {
-        // Fallback: buscamos en la misma fila del título pero en otras columnas si está desplazado
-        const possibleTitles = (matrix[titleRow] || []).filter(v => String(v).length > 3);
-        nombre = possibleTitles.length > 0 ? String(possibleTitles[0]) : "";
+      let nombreRaw = getCellValue(matrix, titleRow, ingredienteCol);
+      // Si está vacío en la misma columna, buscamos en la fila del título el primer texto largo
+      if (!normText(nombreRaw)) {
+        const rowBelow = matrix[titleRow] || [];
+        const candidate = rowBelow.find(v => String(v).trim().length > 3);
+        if (candidate) nombreRaw = candidate;
       }
-      const finalNombre = nombre || `RECETA SIN NOMBRE (fila ${headerRowIdx + 1})`;
+      const finalNombre = normText(nombreRaw) || `RECETA SIN NOMBRE (fila ${headerRowIdx + 1})`;
 
-      // Buscamos Descripción y Proceso en un área cercana
+      // Heurística de Descripción y Proceso (escaneando cerca del bloque)
       let descripcionCarta = "Pendiente de registro en matriz.";
       let procesoElaboracion = "Pendiente de registro en matriz.";
 
-      const scanRange = 20; // Escaneamos un rango moderado arriba y abajo del título
-      const startScan = Math.max(0, headerRowIdx - 10);
-      const endScan = Math.min(rowCount - 1, headerRowIdx + 40);
+      const scanStart = Math.max(0, headerRowIdx - 8);
+      const scanEnd = Math.min(rowCount - 1, headerRowIdx + 30);
 
-      for (let rr = startScan; rr <= endScan; rr++) {
+      for (let rr = scanStart; rr <= scanEnd; rr++) {
         const scanRow = matrix[rr] || [];
         for (let cc = 0; cc < scanRow.length; cc++) {
           const label = normHeader(scanRow[cc]);
-          if (label.includes("descripcion de la carta")) {
-            const val = getCellValue(matrix, rr + 1, cc);
+          if (label === "descripcion de la carta" || label === "descripcion carta") {
+            const val = normText(getCellValue(matrix, rr + 1, cc));
             if (val) descripcionCarta = val;
           }
-          if (label.includes("proceso de elaboracion") || label.includes("preparacion")) {
-            const val = getCellValue(matrix, rr + 1, cc);
+          if (label === "proceso de elaboracion" || label === "proceso elaboracion" || label === "preparacion" || label === "proceso de elaboracioń") {
+            const val = normText(getCellValue(matrix, rr + 1, cc));
             if (val) procesoElaboracion = val;
           }
         }
       }
 
-      // Leemos ingredientes hasta encontrar una celda de ingrediente vacía o "TOTAL"
+      // Lectura de Ingredientes
       const ingredients: Ingredient[] = [];
       for (let rr = headerRowIdx + 1; rr < rowCount; rr++) {
-        const ingName = getCellValue(matrix, rr, ingredienteCol);
+        const ingVal = getCellValue(matrix, rr, ingredienteCol);
+        const ingName = normText(ingVal);
+        
+        // Condición de corte: Celda de ingrediente vacía o contiene "TOTAL"
         if (!ingName) break;
         if (normHeader(ingName).startsWith("total") || normHeader(ingName) === "subtotal") break;
 
-        const unidad = getCellValue(matrix, rr, unidadCol);
-        const cantidad = toNumber(matrix[rr][cantidadCol]);
-        const costo_linea = costoCol !== -1 ? toNumber(matrix[rr][costoCol]) : undefined;
+        const unidad = normText(getCellValue(matrix, rr, unidadCol));
+        const cantidad = toNumber(getCellValue(matrix, rr, cantidadCol));
+        const costo_linea = costoCol !== null ? toNumber(getCellValue(matrix, rr, costoCol)) : undefined;
 
         ingredients.push({
           insumo: ingName,
@@ -166,8 +186,8 @@ export function parseFamilySheet(sheetName: string, sheet: XLSX.WorkSheet): Fami
         });
       }
 
-      // Saltamos las filas procesadas para no volver a encontrar el mismo encabezado
-      r = headerRowIdx + ingredients.length + 1;
+      // Saltamos las filas procesadas para continuar buscando más bloques en la misma hoja
+      r = headerRowIdx + Math.max(1, ingredients.length);
     }
   }
 
@@ -175,8 +195,8 @@ export function parseFamilySheet(sheetName: string, sheet: XLSX.WorkSheet): Fami
 }
 
 export function parseWorkbook(wb: XLSX.WorkBook): Family[] {
-  // Excluimos solo hojas que sabemos que no son recetarios
-  const EXCLUDE = new Set(["INDEX", "RESUMEN", "RESUMEN COSTOS", "MATRIZ CARTA", "DATA", "CONFIG", "MAESTRO", "ROTACION"]);
+  // Solo excluir hojas técnicas que definitivamente no son recetarios
+  const EXCLUDE = new Set(["INDEX", "RESUMEN", "RESUMEN COSTOS", "MATRIZ CARTA", "DATA", "CONFIG", "MAESTRO", "ROTACION", "CONFIGURACION", "CONFIGURACIÓN"]);
   const families: Family[] = [];
 
   for (const name of wb.SheetNames) {
