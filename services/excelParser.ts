@@ -2,174 +2,191 @@
 import * as XLSX from "xlsx";
 import { Family, Recipe, Ingredient } from "../types";
 
-function normKey(x: any): string {
-  let s = (x ?? "").toString().toLowerCase();
-  s = s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
-  s = s.replace(/[\u00AD\u200B-\u200D\uFEFF]/g, "");
-  s = s.replace(/\s+/g, " ").trim();
-  return s;
+/**
+ * Normaliza texto eliminando tildes, espacios extra y convirtiendo a minúsculas.
+ */
+function normHeader(v: any): string {
+  return String(v ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "") // quita tildes
+    .replace(/\s+/g, " ");
 }
 
-function hasLetters(s: string): boolean {
-  return /[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(s);
-}
+/**
+ * Convierte valores a números manejando formatos regionales (punto/coma como miles o decimal).
+ */
+function toNumber(v: any): number {
+  if (v === null || v === undefined || v === "") return 0;
+  if (typeof v === "number") return v;
 
-function isBadTitleCandidate(txt: string): boolean {
-  const t = normKey(txt);
-  if (!t) return true;
-  if (!isNaN(Number(t))) return true;
+  const s = String(v).trim();
+  if (!s) return 0;
 
-  const banned = [
-    "analisis", "receta", "costo", "coste", "subtotal", "total", "margen", "ganancia",
-    "ingrediente", "articulo", "unidad", "unidades", "und", "cant", "cantidad", "netas",
-    "descripcion", "carta", "proceso", "elaboracion", "preparacion", "foto"
-  ];
-  return banned.some(w => t.includes(w));
-}
+  // 1) Si tiene coma y punto: 1.234,56 -> 1234.56
+  if (s.includes(",") && s.includes(".")) {
+    const cleaned = s.replace(/\./g, "").replace(",", ".");
+    const n = parseFloat(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  }
 
-function sheetToMatrixWithMerges(sheet: XLSX.WorkSheet): any[][] {
-  const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true, defval: "" }) as any[][];
-  const merges = (sheet["!merges"] || []) as XLSX.Range[];
+  // 2) Si solo tiene coma: 21,053
+  if (s.includes(",")) {
+    const parts = s.split(",");
+    // Si hay 3 dígitos después de la coma, suele ser miles
+    if (parts[1]?.length === 3 && parts.length === 2) {
+      const n = parseFloat(s.replace(/,/g, ""));
+      return Number.isFinite(n) ? n : 0;
+    }
+    // De lo contrario, decimal
+    const n = parseFloat(s.replace(",", "."));
+    return Number.isFinite(n) ? n : 0;
+  }
 
-  for (const m of merges) {
-    const v = matrix?.[m.s.r]?.[m.s.c] ?? "";
-    for (let r = m.s.r; r <= m.e.r; r++) {
-      if (!matrix[r]) matrix[r] = [];
-      for (let c = m.s.c; c <= m.e.c; c++) {
-        if ((matrix[r][c] ?? "") === "") {
-          matrix[r][c] = v;
-        }
-      }
+  // 3) Solo punto: puede ser miles "21.053" o decimal "1.23"
+  if (s.includes(".")) {
+    const parts = s.split(".");
+    if (parts[1]?.length === 3 && parts.length === 2) {
+      const n = parseFloat(s.replace(/\./g, ""));
+      return Number.isFinite(n) ? n : 0;
     }
   }
-  return matrix;
+
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : 0;
 }
 
-function isHeaderRow(row: any[]): boolean {
-  const r = (row || []).map(normKey);
-  const hasItem = r.some(v => v.includes("ingrediente") || /art.?culo/.test(v));
-  const hasUnit = r.some(v => v === "und" || v.includes("unidad"));
-  const hasQty  = r.some(v => v.includes("cant") || v.includes("cantidad") || v.includes("unidades"));
-  return hasItem && (hasUnit || hasQty);
-}
-
-function findHeaderRows(matrix: any[][]): number[] {
-  const rows: number[] = [];
-  for (let i = 0; i < matrix.length; i++) {
-    if (isHeaderRow(matrix[i])) rows.push(i);
-  }
-  return rows;
-}
-
-function findRecipeTitle(matrix: any[][], headerRowIdx: number): { nombre: string; titleRowIdx: number } {
-  for (let r = headerRowIdx - 1; r >= Math.max(0, headerRowIdx - 20); r--) {
-    const row = matrix[r] || [];
-    const candidates = row
-      .filter(v => typeof v === "string")
-      .map(v => v.trim())
-      .filter(v => v.length >= 4 && hasLetters(v) && !isBadTitleCandidate(v));
-
-    if (candidates.length) {
-      const best = candidates.sort((a, b) => b.length - a.length)[0];
-      return { nombre: best, titleRowIdx: r };
-    }
-  }
-  return { nombre: `RECETA FILA ${headerRowIdx + 1}`, titleRowIdx: headerRowIdx };
-}
-
-function getTextBelowLabel(matrix: any[][], startRow: number, endRow: number, labels: string[]): string {
-  const targets = labels.map(normKey);
-  for (let r = startRow; r <= endRow; r++) {
-    const row = matrix[r] || [];
-    for (let c = 0; c < row.length; c++) {
-      const v = normKey(row[c]);
-      if (!v) continue;
-      if (targets.some(t => v.includes(t))) {
-        const below = (matrix[r + 1] || [])[c];
-        return (below ?? "").toString().trim();
-      }
-    }
-  }
-  return "";
-}
-
-function findCol(normHeader: string[], predicates: ((v: string) => boolean)[]): number {
-  for (const p of predicates) {
-    const idx = normHeader.findIndex(p);
-    if (idx !== -1) return idx;
-  }
-  return -1;
+function getCellValue(matrix: any[][], r: number, c: number): string {
+  if (!matrix[r] || matrix[r][c] === undefined) return "";
+  return String(matrix[r][c]).trim();
 }
 
 export function parseFamilySheet(sheetName: string, sheet: XLSX.WorkSheet): Family {
-  const matrix = sheetToMatrixWithMerges(sheet);
-  const headerRows = findHeaderRows(matrix);
+  // Convertimos la hoja a una matriz (arreglo de arreglos)
+  const matrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", blankrows: true }) as any[][];
   const recipes: Recipe[] = [];
 
-  for (let i = 0; i < headerRows.length; i++) {
-    const headerRowIdx = headerRows[i];
-    const nextHeader = (i < headerRows.length - 1) ? headerRows[i + 1] : matrix.length;
-    const blockEnd = Math.max(headerRowIdx + 1, nextHeader - 1);
+  const rowCount = matrix.length;
+  if (rowCount === 0) return { name: sheetName, recipes: [] };
 
-    const { nombre, titleRowIdx } = findRecipeTitle(matrix, headerRowIdx);
-    const blockStart = Math.min(titleRowIdx, headerRowIdx);
+  // Buscamos bloques de recetas en la hoja
+  for (let r = 0; r < rowCount; r++) {
+    const row = matrix[r] || [];
+    let headerRowIdx = -1;
+    let ingredienteCol = -1;
 
-    const header = matrix[headerRowIdx] || [];
-    const normHeader = header.map(normKey);
-
-    const colItem = findCol(normHeader, [v => v.includes("ingrediente"), v => /art.?culo/.test(v)]);
-    const colUnidad = findCol(normHeader, [v => v === "und", v => v.includes("unidad")]);
-    const colCant = findCol(normHeader, [v => v.includes("cant"), v => v.includes("cantidad"), v => v.includes("unidades")]);
-    const colCosto = findCol(normHeader, [v => v.includes("costo linea"), v => v.includes("coste linea"), v => v.includes("subtotal")]);
-
-    const ingredients: Ingredient[] = [];
-    for (let r = headerRowIdx + 1; r <= blockEnd; r++) {
-      const item = (matrix[r]?.[colItem] ?? "").toString().trim();
-      if (!item) break;
-
-      const unidad = colUnidad !== -1 ? (matrix[r]?.[colUnidad] ?? "").toString().trim() : "";
-      const cantidad = colCant !== -1 ? (matrix[r]?.[colCant] ?? "") : "";
-      const rawCosto = colCosto !== -1 ? (matrix[r]?.[colCosto] ?? "") : "";
-      const costo_linea = typeof rawCosto === "number" ? rawCosto : (Number(String(rawCosto).replace(/[^\d.-]/g, "")) || 0);
-
-      ingredients.push({ insumo: item, unidad, cantidad, costo_linea: colCosto !== -1 ? costo_linea : undefined });
-    }
-
-    const descripcionCarta = getTextBelowLabel(matrix, blockStart, Math.min(blockEnd, blockStart + 150), ["descripcion de la carta", "descripcion carta"]);
-    const procesoElaboracion = getTextBelowLabel(matrix, blockStart, Math.min(blockEnd, blockStart + 200), ["proceso de elaboracion", "preparacion"]);
-
-    const colFoto = findCol(normHeader, [v => v === "foto" || v.includes("foto")]);
-    let fotoUrl = "";
-    if (colFoto !== -1) {
-      for (let r = blockStart; r <= blockEnd; r++) {
-        const v = (matrix[r]?.[colFoto] ?? "").toString().trim();
-        if (v) { fotoUrl = v; break; }
+    // Buscamos una celda que sea el encabezado de "Ingrediente"
+    for (let c = 0; c < row.length; c++) {
+      const h = normHeader(row[c]);
+      if (["ingrediente", "insumo", "articulo", "insumos"].includes(h)) {
+        headerRowIdx = r;
+        ingredienteCol = c;
+        break;
       }
     }
 
-    if (ingredients.length === 0) continue;
+    if (headerRowIdx !== -1) {
+      // Hemos encontrado un encabezado de tabla. Mapeamos las columnas dinámicamente.
+      let unidadCol = -1;
+      let cantidadCol = -1;
+      let costoCol = -1;
 
-    recipes.push({
-      id: `${sheetName}-${headerRowIdx}-${nombre}`,
-      familia: sheetName,
-      nombre_receta: nombre,
-      descripcionCarta: descripcionCarta || undefined,
-      procesoElaboracion: procesoElaboracion || undefined,
-      fotoUrl: fotoUrl || undefined,
-      ingredients,
-    });
+      const headerRow = matrix[headerRowIdx];
+      for (let c = 0; c < headerRow.length; c++) {
+        const hh = normHeader(headerRow[c]);
+        if (["und", "unidad", "u. medida", "u medida", "u.medida", "u. m."].includes(hh)) unidadCol = c;
+        if (["unidades netas", "cantidad", "cant.", "cant", "unidades"].includes(hh)) cantidadCol = c;
+        if (["total costo", "costo", "subtotal", "total", "costo linea"].includes(hh)) costoCol = c;
+      }
+
+      // Si no tenemos cantidad o unidad, puede no ser una tabla de recetas válida
+      if (cantidadCol === -1 || unidadCol === -1) continue;
+
+      // El nombre de la receta suele estar una fila arriba de "Ingrediente"
+      const titleRow = headerRowIdx - 1;
+      let nombre = getCellValue(matrix, titleRow, ingredienteCol);
+      if (!nombre) {
+        // Fallback: buscamos en la misma fila del título pero en otras columnas si está desplazado
+        const possibleTitles = (matrix[titleRow] || []).filter(v => String(v).length > 3);
+        nombre = possibleTitles.length > 0 ? String(possibleTitles[0]) : "";
+      }
+      const finalNombre = nombre || `RECETA SIN NOMBRE (fila ${headerRowIdx + 1})`;
+
+      // Buscamos Descripción y Proceso en un área cercana
+      let descripcionCarta = "Pendiente de registro en matriz.";
+      let procesoElaboracion = "Pendiente de registro en matriz.";
+
+      const scanRange = 20; // Escaneamos un rango moderado arriba y abajo del título
+      const startScan = Math.max(0, headerRowIdx - 10);
+      const endScan = Math.min(rowCount - 1, headerRowIdx + 40);
+
+      for (let rr = startScan; rr <= endScan; rr++) {
+        const scanRow = matrix[rr] || [];
+        for (let cc = 0; cc < scanRow.length; cc++) {
+          const label = normHeader(scanRow[cc]);
+          if (label.includes("descripcion de la carta")) {
+            const val = getCellValue(matrix, rr + 1, cc);
+            if (val) descripcionCarta = val;
+          }
+          if (label.includes("proceso de elaboracion") || label.includes("preparacion")) {
+            const val = getCellValue(matrix, rr + 1, cc);
+            if (val) procesoElaboracion = val;
+          }
+        }
+      }
+
+      // Leemos ingredientes hasta encontrar una celda de ingrediente vacía o "TOTAL"
+      const ingredients: Ingredient[] = [];
+      for (let rr = headerRowIdx + 1; rr < rowCount; rr++) {
+        const ingName = getCellValue(matrix, rr, ingredienteCol);
+        if (!ingName) break;
+        if (normHeader(ingName).startsWith("total") || normHeader(ingName) === "subtotal") break;
+
+        const unidad = getCellValue(matrix, rr, unidadCol);
+        const cantidad = toNumber(matrix[rr][cantidadCol]);
+        const costo_linea = costoCol !== -1 ? toNumber(matrix[rr][costoCol]) : undefined;
+
+        ingredients.push({
+          insumo: ingName,
+          unidad: unidad || "-",
+          cantidad,
+          costo_linea
+        });
+      }
+
+      if (ingredients.length > 0) {
+        recipes.push({
+          id: `${sheetName}-${headerRowIdx}-${finalNombre}`,
+          familia: sheetName,
+          nombre_receta: finalNombre,
+          descripcionCarta,
+          procesoElaboracion,
+          ingredients
+        });
+      }
+
+      // Saltamos las filas procesadas para no volver a encontrar el mismo encabezado
+      r = headerRowIdx + ingredients.length + 1;
+    }
   }
 
   return { name: sheetName, recipes };
 }
 
 export function parseWorkbook(wb: XLSX.WorkBook): Family[] {
-  const EXCLUDE = new Set(["INSUMOS", "MATRIZ CARTA", "ROTACION", "INDEX", "RESUMEN"]);
+  // Excluimos solo hojas que sabemos que no son recetarios
+  const EXCLUDE = new Set(["INDEX", "RESUMEN", "RESUMEN COSTOS", "MATRIZ CARTA", "DATA", "CONFIG", "MAESTRO", "ROTACION"]);
   const families: Family[] = [];
+
   for (const name of wb.SheetNames) {
     if (EXCLUDE.has(name.toUpperCase())) continue;
+    
     const fam = parseFamilySheet(name, wb.Sheets[name]);
-    if (fam.recipes.length) families.push(fam);
+    if (fam.recipes.length > 0) {
+      families.push(fam);
+    }
   }
+
   return families;
 }

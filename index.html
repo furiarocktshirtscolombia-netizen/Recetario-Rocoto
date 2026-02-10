@@ -15,15 +15,15 @@
                         sans: ['Inter', 'sans-serif'],
                     },
                     colors: {
-                        hw: {
-                            bg: '#0a0a0b',
-                            surface: '#141417',
-                            surface2: '#1c1c21',
-                            border: '#2d2d35',
-                            orange: '#ff5c00',
-                            orange2: '#e65300',
-                            text: '#f4f4f5',
-                            muted: '#a1a1aa',
+                        rocoto: {
+                            bg: "#3B3837",        // gris oscuro (fondo principal)
+                            surface: "#2F2C2B",   // panel / header más oscuro
+                            card: "#FFFFFF",      // tarjetas blancas
+                            text: "#FFFFFF",      // texto principal en fondo oscuro
+                            textDark: "#1F1F1F",  // texto en tarjetas blancas
+                            muted: "#CFCBC8",     // texto secundario
+                            yellow: "#F2C200",    // acento amarillo (MENU)
+                            border: "rgba(255,255,255,.14)"
                         }
                     }
                 }
@@ -31,23 +31,16 @@
         }
     </script>
     <style>
-        body {
-            background-color: #0a0a0b;
-            color: #f4f4f5;
-        }
-        /* Custom scrollbar */
-        ::-webkit-scrollbar {
-            width: 8px;
-        }
-        ::-webkit-scrollbar-track {
-            background: #141417;
-        }
-        ::-webkit-scrollbar-thumb {
-            background: #2d2d35;
-            border-radius: 4px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background: #ff5c00;
+        body { margin: 0; background: #3B3837; color: #FFFFFF; }
+
+        ::-webkit-scrollbar { width: 10px; }
+        ::-webkit-scrollbar-track { background: #2F2C2B; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 999px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(242,194,0,.7); }
+
+        .selection\:bg-rocoto-yellow *::selection {
+            background-color: #F2C200;
+            color: #000000;
         }
     </style>
 <script type="importmap">
@@ -62,7 +55,7 @@
 }
 </script>
 </head>
-<body>
+<body class="bg-rocoto-bg text-rocoto-text font-sans selection:bg-rocoto-yellow selection:text-black">
     <div id="root"></div>
 </body>
 </html>
